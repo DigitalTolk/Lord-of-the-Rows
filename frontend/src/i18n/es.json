@@ -500,7 +500,7 @@
     "caseUpper": "UPPER",
     "caseLower": "lower",
     "casePreserve": "Conservar",
-    "maxRowsHint": "Filas que se mantienen en memoria por conjunto de resultados. Los resultados mayores se truncan (y se marcan).",
+    "maxRowsHint": "Filas que se mantienen en memoria por conjunto de resultados. Los resultados mayores se truncan (y se marcan). Se respeta un LIMIT mayor en la propia consulta.",
     "securityNote": "El backend aplica las políticas de seguridad. Las conexiones de producción siempre exigen confirmación para las escrituras y confirmación escrita para las sentencias destructivas; esto no se puede relajar aquí.",
     "stagingConfirm": "Staging: confirmar sentencias de este nivel o superior",
     "historyCleared": "Historial borrado",

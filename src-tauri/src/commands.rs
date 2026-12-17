@@ -569,6 +569,19 @@ struct AuthorizedRun {
     kinds: Vec<String>,
     max_risk: Risk,
     opts: ExecOptions,
+    /// Row cap per statement, for the streaming path; empty = `opts.max_rows` for all.
+    statement_caps: Vec<usize>,
+}
+
+/// Largest result cap, whoever sets it.
+const MAX_ROWS_CEILING: usize = 1_000_000;
+
+/// Per-statement result caps: `default`, raised for a statement whose own `LIMIT` is higher.
+fn statement_caps(s: &Session, sql: &str, default: usize) -> Vec<usize> {
+    if s.config.engine == Engine::Redis {
+        return vec![];
+    }
+    dbs_safety::explicit_row_limits(sql, s.conn.dialect()).into_iter().map(|n| n.map_or(default, |n| n.clamp(default, MAX_ROWS_CEILING))).collect()
 }
 
 /// The single SQL execution gate: size limits, classification, policy
@@ -597,14 +610,17 @@ fn authorize_run(st: &AppState, req: &RunSql) -> R<AuthorizedRun> {
             e.query_text = Some(req.sql.clone());
         });
     }
+    let max_rows = req.max_rows.unwrap_or_else(|| st.max_rows()).clamp(1, MAX_ROWS_CEILING);
+    // A cap the caller chose (dashboard, monitor) is final.
+    let statement_caps = if req.max_rows.is_some() { vec![] } else { statement_caps(&s, &req.sql, max_rows) };
     let opts = ExecOptions {
-        max_rows: req.max_rows.unwrap_or_else(|| st.max_rows()).clamp(1, 1_000_000),
+        max_rows,
         timeout_ms: match (s.config.query_timeout_secs.map(|t| t as u64 * 1000), req.timeout_ms.map(|t| t.clamp(100, 3_600_000))) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         },
     };
-    Ok(AuthorizedRun { session: s, kinds, max_risk, opts })
+    Ok(AuthorizedRun { session: s, kinds, max_risk, opts, statement_caps })
 }
 
 /// Audit + history entry for an executed run (success or failure).
@@ -759,12 +775,13 @@ async fn stream_execution(
     conn: &dyn DatabaseConnection,
     sql: &str,
     opts: &ExecOptions,
+    statement_caps: &[usize],
     token: &CancellationToken,
     acks: &StreamAcks,
     emit: impl FnMut(StreamMsg) -> R<()>,
 ) -> (R<()>, R<ForwardStats>) {
     let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CAP);
-    let sink = RowSink::new(tx, token.clone(), opts.max_rows);
+    let sink = RowSink::new(tx, token.clone(), opts.max_rows).with_statement_caps(statement_caps.to_vec());
     let exec = conn.execute_stream(sql, opts, token.clone(), sink);
     let fwd = async {
         let r = forward_stream(rx, acks, token, STREAM_ACK_WINDOW, STREAM_ACK_TIMEOUT, emit).await;
@@ -808,7 +825,7 @@ pub async fn run_sql_stream(st: State<'_, AppState>, req: RunSql, on_event: taur
     st.stream_acks.lock().unwrap().insert(req.query_id.clone(), acks.clone());
     let t = Instant::now();
     let emit = |m: StreamMsg| on_event.send(m).map_err(|e| DbError::internal(format!("results channel closed: {e}")));
-    let (res, fwd) = stream_execution(&*run.session.conn, &req.sql, &run.opts, &token, &acks, emit).await;
+    let (res, fwd) = stream_execution(&*run.session.conn, &req.sql, &run.opts, &run.statement_caps, &token, &acks, emit).await;
     st.running.lock().unwrap().remove(&req.query_id);
     st.stream_acks.lock().unwrap().remove(&req.query_id);
     let dur = t.elapsed().as_millis() as u64;
@@ -1916,7 +1933,7 @@ pub(crate) mod tests {
         let token = CancellationToken::new();
         let acks = StreamAcks::default();
         let mut msgs = Vec::new();
-        let (res, fwd) = stream_execution(&*run.session.conn, &r.sql, &run.opts, &token, &acks, |m| {
+        let (res, fwd) = stream_execution(&*run.session.conn, &r.sql, &run.opts, &run.statement_caps, &token, &acks, |m| {
             if let StreamMsg::Event(StreamEvent::Rows { seq, .. }) = &m {
                 acks.ack(*seq);
             }
@@ -1970,6 +1987,34 @@ pub(crate) mod tests {
         let last = msgs.last().unwrap();
         assert_eq!(last["row_count"], 700);
         assert_eq!(last["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn explicit_sql_limit_raises_the_default_result_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = test_state();
+        let sid = sqlite_session(&st, dir.path(), EnvironmentKind::Development, false).await;
+        let rows = "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n < 15000) SELECT n FROM s";
+        // Each statement has its own cap: a LIMIT in one doesn't lift the default for another.
+        for (sql, want) in [
+            (format!("{rows} LIMIT 12000"), vec![(12_000, false)]),
+            (rows.to_string(), vec![(10_000, true)]),
+            (format!("{rows} LIMIT 12000; {rows}; {rows} LIMIT 20"), vec![(12_000, false), (10_000, true), (20, false)]),
+        ] {
+            let (msgs, err) = run_streamed(&st, &req(&sid, &sql)).await.unwrap();
+            assert!(err.is_none(), "{err:?}");
+            let got: Vec<(u64, bool)> =
+                msgs.iter().filter(|m| m["type"] == "statement_done").map(|m| (m["row_count"].as_u64().unwrap(), m["truncated"].as_bool().unwrap())).collect();
+            assert_eq!(got, want, "{sql}");
+        }
+        // A cap sent by the caller (dashboard, monitor) is not raised by the SQL.
+        let mut r = req(&sid, &format!("{rows} LIMIT 12000"));
+        r.max_rows = Some(200);
+        let (msgs, _) = run_streamed(&st, &r).await.unwrap();
+        assert_eq!(msgs.last().unwrap()["row_count"], 200);
+        // The hard ceiling still holds.
+        let r = req(&sid, &format!("{rows} LIMIT 5000000"));
+        assert_eq!(authorize_run(&st, &r).unwrap().statement_caps, vec![1_000_000]);
     }
 
     #[tokio::test]

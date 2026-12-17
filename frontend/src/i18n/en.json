@@ -481,7 +481,7 @@
     "caseUpper": "UPPER",
     "caseLower": "lower",
     "casePreserve": "preserve",
-    "maxRowsHint": "Rows kept in memory per result set. Larger results are truncated (and marked).",
+    "maxRowsHint": "Rows kept in memory per result set. Larger results are truncated (and marked). A higher LIMIT in the query itself is respected.",
     "securityNote": "Safety policies are enforced by the backend. Production connections always require confirmation for writes and typed confirmation for destructive statements; this cannot be weakened here.",
     "stagingConfirm": "Staging: confirm statements at or above",
     "historyCleared": "History cleared",
