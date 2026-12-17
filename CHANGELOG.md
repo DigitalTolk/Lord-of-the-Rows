@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15
+- Fix: a query with its own `LIMIT` above the "Default result limit" setting was still cut off at that setting (`LIMIT 12000` returned 10,000 rows). The query's `LIMIT` now counts, up to 1,000,000 rows; queries without one still stop at the default.
+- Security: updated the `wasmtime`, `serde_json`, `p521`, `curve25519-dalek` and `dompurify` libraries.
+
 ## 0.2.14
 - Plain text: copy or export rows as an aligned text table (like the mysql / psql command line) — in the grid's Copy Rows As and Copy Selected Cells As, the results Copy as… and Export…, the table export, and the Export dialog (a .txt file per table).
 
