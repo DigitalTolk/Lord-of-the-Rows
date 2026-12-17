@@ -481,7 +481,7 @@
     "caseUpper": "UPPER",
     "caseLower": "lower",
     "casePreserve": "Beibehalten",
-    "maxRowsHint": "Pro Ergebnismenge im Speicher gehaltene Zeilen. Größere Ergebnisse werden abgeschnitten (und markiert).",
+    "maxRowsHint": "Pro Ergebnismenge im Speicher gehaltene Zeilen. Größere Ergebnisse werden abgeschnitten (und markiert). Ein höheres LIMIT in der Abfrage selbst wird berücksichtigt.",
     "securityNote": "Sicherheitsrichtlinien werden vom Backend durchgesetzt. Produktivverbindungen verlangen immer eine Bestätigung für Schreibzugriffe und eine getippte Bestätigung für destruktive Anweisungen; dies kann hier nicht abgeschwächt werden.",
     "stagingConfirm": "Staging: Anweisungen ab dieser Stufe bestätigen",
     "historyCleared": "Verlauf gelöscht",

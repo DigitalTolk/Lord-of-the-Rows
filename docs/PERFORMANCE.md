@@ -16,7 +16,7 @@ measured with WebDriver (no WKWebView driver), so macOS numbers are pending a ma
 | DOM rows rendered for 100k results | virtualized | 37 | ✔ |
 | Scroll through 100k rows | smooth | 22 fps avg, worst frame 65 ms (software rendering) | ⚠ measure on GPU |
 | UI responsiveness during a 5 s query | no freeze | max 17 ms round-trip | ✔ |
-| Results held in memory | bounded | capped by `query.maxRows` (default 10,000); rows beyond are drained, not stored | ✔ |
+| Results held in memory | bounded | capped by `query.maxRows` (default 10,000), or a higher `LIMIT` in the SQL itself (at most 1,000,000); rows beyond are drained, not stored | ✔ |
 
 ## Optimisations done
 - Compact result encoding: plain JSON scalars per cell, exact types rebuilt from column metadata

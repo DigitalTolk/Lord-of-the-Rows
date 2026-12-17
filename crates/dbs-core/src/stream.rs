@@ -67,6 +67,7 @@ pub struct StatementSummary {
 struct Current {
     result_index: usize,
     rows: u64,
+    max_rows: usize,
     truncated: bool,
 }
 
@@ -75,6 +76,8 @@ pub struct RowSink {
     tx: mpsc::Sender<StreamEvent>,
     cancel: CancellationToken,
     max_rows: usize,
+    /// Caps by statement index, where they differ from `max_rows` (see [`Self::with_statement_caps`]).
+    statement_caps: Vec<usize>,
     first_batch: usize,
     batch: usize,
     buf: Vec<Vec<Value>>,
@@ -94,6 +97,7 @@ impl RowSink {
             tx,
             cancel,
             max_rows: max_rows.max(1),
+            statement_caps: Vec::new(),
             first_batch: FIRST_BATCH_ROWS,
             batch: BATCH_ROWS,
             buf: Vec::new(),
@@ -111,14 +115,23 @@ impl RowSink {
         self
     }
 
-    pub fn max_rows(&self) -> usize {
-        self.max_rows
+    /// Cap each statement's result sets at its own number of rows, by statement index.
+    /// Statements past the end of `caps` keep `max_rows`.
+    pub fn with_statement_caps(mut self, caps: Vec<usize>) -> Self {
+        self.statement_caps = caps;
+        self
     }
 
-    /// True once the current result set reached `max_rows`; further rows are
+    /// The most rows any statement may deliver: what an engine that materialises the
+    /// whole script must fetch. The per-statement caps are applied as rows are pushed.
+    pub fn max_rows(&self) -> usize {
+        self.statement_caps.iter().copied().fold(self.max_rows, usize::max)
+    }
+
+    /// True once the current result set reached its cap; further rows are
     /// discarded (drivers can skip decoding them).
     pub fn is_full(&self) -> bool {
-        self.cur.as_ref().is_some_and(|c| c.rows as usize >= self.max_rows)
+        self.cur.as_ref().is_some_and(|c| c.rows as usize >= c.max_rows)
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -131,7 +144,8 @@ impl RowSink {
         let result_index = self.next_result;
         self.next_result += 1;
         self.buf.clear();
-        self.cur = Some(Current { result_index, rows: 0, truncated: false });
+        let max_rows = self.statement_caps.get(statement_index).map_or(self.max_rows, |&n| n.max(1));
+        self.cur = Some(Current { result_index, rows: 0, max_rows, truncated: false });
         self.last_flush = Instant::now();
         StreamEvent::ResultStart { statement_index, result_index, sql_excerpt, columns }
     }
@@ -148,8 +162,8 @@ impl RowSink {
     }
 
     fn add(&mut self, row: Vec<Value>) -> Option<StreamEvent> {
-        let max = self.max_rows;
         let cur = self.cur.as_mut()?;
+        let max = cur.max_rows;
         if cur.rows as usize >= max {
             cur.truncated = true;
             return None;
